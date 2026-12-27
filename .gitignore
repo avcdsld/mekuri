@@ -3,6 +3,13 @@
 .build/
 .DS_Store
 
+# reocr: environment, build output, and data that contains book text
+reocr/.venv/
+reocr/vision
+reocr/work/
+reocr/corrections/
+__pycache__/
+
 # Never commit scanned images, PDFs or book text
 raw/
 pages/

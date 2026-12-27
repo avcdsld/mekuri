@@ -37,12 +37,13 @@ Scans are saved in `~/Pictures/Mekuri/`, with one folder per book. To use anothe
 - `Sources/Core.swift`: page detection, correction, OCR, and PDF output
 - `Sources/Camera.swift`: camera connection and automatic capture
 - `Sources/App.swift`: user interface and book management
+- `reocr/`: optional command-line tool for more accurate OCR
 
 ## Known limitations
 
 - Tested with a vertically written Japanese book. Horizontally written books, single sheets, and photo-heavy books have not been tested thoroughly.
 - Covers about as dark as the black mat may not be detected.
-- OCR output can contain errors.
+- OCR output can contain errors. For more accurate text, see [reocr](reocr/README.md), a separate command-line tool that re-reads a finished book.
 
 ## License
 
