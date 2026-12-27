@@ -1,0 +1,15 @@
+# Built app
+*.app
+.build/
+.DS_Store
+
+# Never commit scanned images, PDFs or book text
+raw/
+pages/
+views/
+book.json
+*.jpg
+*.jpeg
+*.png
+*.pdf
+*.txt
