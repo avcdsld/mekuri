@@ -204,7 +204,8 @@ struct PageFinder {
     }
     return (Self.fit(lp) ?? (Double(x0), 0), Self.fit(rp) ?? (Double(x1), 0))
   }
-  private func make(_ l: Line, _ rr: Line) -> Quad {
+  /// Top and bottom edges between two side lines
+  private func ends(_ l: Line, _ rr: Line) -> (Line, Line) {
     let w = r.w, h = r.h
     let a = max(0, Int(l.a + l.b * Double(y0))) + 4, b = min(w - 1, Int(rr.a + rr.b * Double(y0))) - 4
     var tp = [(Double, Double)](), bp = tp
@@ -212,7 +213,19 @@ struct PageFinder {
       if let y = (0..<h).first(where: { mask[$0*w+x] }) { tp.append((Double(x), Double(y))) }
       if let y = (0..<h).last(where: { mask[$0*w+x] }) { bp.append((Double(x), Double(y))) }
     } }
-    let T = Self.fit(tp, tol: 4) ?? (Double(y0), 0), B = Self.fit(bp, tol: 4) ?? (Double(y1), 0)
+    return (Self.fit(tp, tol: 4) ?? (Double(y0), 0), Self.fit(bp, tol: 4) ?? (Double(y1), 0))
+  }
+  /// `whole` holds the top and bottom edges of the open book. A single page whose corner is too dim to count as paper
+  /// can get a slanting edge that cuts through the text, so an edge far from that of the book is replaced with it
+  private func make(_ l: Line, _ rr: Line, whole: (Line, Line)? = nil) -> Quad {
+    let w = r.w, h = r.h
+    var (T, B) = ends(l, rr)
+    if let whole {
+      let H = Double(y1 - y0), ym = Double(y0 + y1) / 2, x = (l.a + l.b * ym + rr.a + rr.b * ym) / 2
+      func far(_ p: Line, _ q: Line) -> Bool { abs(p.a + p.b * x - q.a - q.b * x) > H * 0.04 }
+      if far(T, whole.0) { T = whole.0 }
+      if far(B, whole.1) { B = whole.1 }
+    }
     func cross(_ v: Line, _ u: Line) -> CGPoint { // x=a+by, y=a+bx
       let x = (v.a + v.b * u.a) / (1 - v.b * u.b)
       return CGPoint(x: min(1, max(0, x / Double(w))), y: min(1, max(0, (u.a + u.b * x) / Double(h))))
@@ -296,7 +309,7 @@ struct PageFinder {
   func quads(_ mode: SpreadMode) -> [Quad] {
     guard found else { return [Self.full] }
     guard splits(mode) else { return [outline()] }
-    let (l, rr) = pageEdges(), s = seam(), left = make(l, s), right = make(s, rr)
+    let (l, rr) = pageEdges(), s = seam(), whole = ends(l, rr), left = make(l, s, whole: whole), right = make(s, rr, whole: whole)
     return mode == .rightBound ? [right, left] : [left, right]
   }
 }
@@ -325,7 +338,7 @@ struct Homography {
 
 enum Core {
   /// Increase this when the correction method changes. Pages processed by an older version are rebuilt when the book is opened
-  static let version = 3
+  static let version = 4
   static let ctx = CIContext(options: [.cacheIntermediates: false])
   static let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
 
