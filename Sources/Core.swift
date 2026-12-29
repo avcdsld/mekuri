@@ -28,7 +28,7 @@ let scannerDPI: CGFloat = 197
 
 struct Raster {
   let w: Int, h: Int
-  var luma: [Float], sat: [Float], skin: [Bool]
+  var luma: [Float], sat: [Float], skin: [Bool], cool: [Bool]
   init(_ cg: CGImage, width: Int) {
     w = width; h = Int((Double(cg.height) * Double(width) / Double(cg.width)).rounded())
     var px = [UInt8](repeating: 0, count: w * h * 4)
@@ -38,12 +38,13 @@ struct Raster {
       c.interpolationQuality = .high
       c.draw(cg, in: CGRect(x: 0, y: 0, width: ww, height: hh))
     }
-    luma = .init(repeating: 0, count: w * h); sat = luma; skin = .init(repeating: false, count: w * h)
+    luma = .init(repeating: 0, count: w * h); sat = luma; skin = .init(repeating: false, count: w * h); cool = skin
     for i in 0..<(w * h) {
       let r = Float(px[i*4]), g = Float(px[i*4+1]), b = Float(px[i*4+2]), m = max(r, g, b)
       luma[i] = 0.299 * r + 0.587 * g + 0.114 * b
       sat[i] = m > 0 ? (m - min(r, g, b)) / m : 0
       skin[i] = r > g && g >= b * 0.9 && sat[i] > 0.15 && sat[i] < 0.6 && r > 50
+      cool[i] = b > r
     }
   }
 }
@@ -227,7 +228,7 @@ struct PageFinder {
 
   /// Left and right edges of the open pages themselves.
   /// Underlying pages and the cover show outside them, so take the innermost line that runs unbroken from top to bottom.
-  /// Columns of text have gaps, so they do not count as lines
+  /// Lines printed on the page (see `printed`) do not count
   func pageEdges() -> (Line, Line) {
     let (l, rr) = sides()
     let hi = Raster(source, width: r.w * 2), w = hi.w, h = hi.h
@@ -236,6 +237,29 @@ struct PageFinder {
     for y in 3..<(h - 3) { for x in 0..<w { var t: Float = 0; for d in -3...3 { t += hi.luma[(y + d) * w + x] }; s[y * w + x] = t / 7 } }
     let top = Double(y0) * 2, H = Double(y1 - y0) * 2, ym = top + H * 0.4
     let reach = Int(Double(x1 - x0) * 2 * 0.075)
+    /// Whether a line is printed on the page rather than its edge. Averaging closes the gaps between closely set characters, so look at single rows.
+    /// Cutting here would lose a column of text, while passing over a real edge only leaves a strip of what lies beneath
+    func printed(_ inward: Int, _ x: (Int) -> Int) -> Bool {
+      var dark = [Float](), beyond = [Float]() // how much darker than the paper inside: the line itself, and the area past it
+      for y in Int(top + H * 0.07)..<Int(top + H * 0.92) {
+        let c = x(y)
+        guard c > 14, c < w - 14 else { continue }
+        let p = y * w + c
+        if (-3...3).contains(where: { hi.skin[p + $0 * 3] && hi.sat[p + $0 * 3] > 0.2 }) { continue }
+        let inner = (s[p + inward * 6] + s[p + inward * 8] + s[p + inward * 10]) / 3
+        if inner < 110 { continue }
+        dark.append(inner - (-2...2).map { hi.luma[p + $0] }.min()!)
+        beyond.append(inner - (s[p - inward * 6] + s[p - inward * 8] + s[p - inward * 10]) / 3)
+      }
+      guard dark.count > 20 else { return false }
+      let gaps = Double(dark.count { $0 < 9 }) / Double(dark.count)
+      dark.sort(); beyond.sort()
+      func at(_ v: [Float], _ q: Int) -> Float { v[v.count * q / 10] }
+      // Text: dark strokes with gaps between them, and paper on both sides
+      if gaps > 0.02, at(dark, 5) > 30, at(dark, 1) < at(dark, 9) * 0.3, at(beyond, 5) < 25 { return true }
+      // Axis or frame of a figure: a solid dark line with equally bright paper on both sides
+      return at(dark, 5) > 60 && at(beyond, 5) < 3 && at(beyond, 9) < 30
+    }
     func trim(_ e: Line, _ inward: Int) -> Line {
       let base = e.a * 2 + e.b * ym
       for depth in stride(from: reach, through: 2, by: -1) { // from the inside out
@@ -257,6 +281,8 @@ struct PageFinder {
           if v > best { best = v; slope = k }
         }
         if best > 0.85 {
+          let k = slope
+          if printed(inward, { Int((base + Double(inward * depth) + k * (Double($0) - ym)).rounded()) }) { continue }
           let x = base + Double(inward * (depth + 2)) // leave out the line itself too
           return ((x - slope * ym) / 2, slope)
         }
@@ -299,7 +325,7 @@ struct Homography {
 
 enum Core {
   /// Increase this when the correction method changes. Pages processed by an older version are rebuilt when the book is opened
-  static let version = 2
+  static let version = 3
   static let ctx = CIContext(options: [.cacheIntermediates: false])
   static let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
 
@@ -425,7 +451,8 @@ enum Core {
     return Quad(tl: at(0, -s.0 * k), tr: at(1, s.0 * k), br: at(1, 1 + s.1 * k), bl: at(0, 1 - s.1 * k))
   }
 
-  /// Paint out fingers reaching in from the paper edge and dark background left at the edges. Text areas are not touched
+  /// Paint out fingers reaching in from the paper edge and dark background left at the edges. Text areas are not touched.
+  /// Paper lit unevenly turns dim and bluish towards a corner. It must not count as either, or figures there are erased with it
   static func edgeMask(_ page: CGImage, _ lines: [TextLine]) -> CGImage? {
     let r = Raster(page, width: 360), w = r.w, h = r.h
     var text = [Bool](repeating: false, count: w * h)
@@ -436,7 +463,8 @@ enum Core {
       if ax <= bx && ay <= by { for y in ay...by { for x in ax...bx { text[y*w+x] = true } } }
     }
     var out = [UInt8](repeating: 0, count: w * h), any = false
-    for (test, limit) in [({ (p: Int) in r.sat[p] > 0.17 && r.luma[p] > 50 }, 0.15), ({ (p: Int) in r.luma[p] < 120 }, 0.08)] as [((Int) -> Bool, Double)] {
+    let dark = min(120, r.luma.sorted()[r.luma.count * 9 / 10] * 0.6)
+    for (test, limit) in [({ (p: Int) in r.sat[p] > 0.17 && !r.cool[p] && r.luma[p] > 50 }, 0.15), ({ (p: Int) in r.luma[p] < dark }, 0.08)] as [((Int) -> Bool, Double)] {
       var seen = [Bool](repeating: false, count: w * h)
       for s in 0..<(w*h) {
         let sx = s % w, sy = s / w
